@@ -1,3 +1,10 @@
+## [3.3.1](https://github.com/DASPRiD/vrc-osc-manager/compare/v3.3.0...v3.3.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **pishock:** migrate to current PiShock API ([2a7fee2](https://github.com/DASPRiD/vrc-osc-manager/commit/2a7fee2eeca7d88cb996a603de1c5c0b2b3ccb41))
+
 # [3.3.0](https://github.com/DASPRiD/vrc-osc-manager/compare/v3.2.1...v3.3.0) (2026-06-02)
 
 
