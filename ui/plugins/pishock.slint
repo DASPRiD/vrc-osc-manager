@@ -3,7 +3,6 @@ import { Overlay } from "../widgets/overlay.slint";
 import { FormGroup } from "../widgets/form_group.slint";
 
 export global PishockSettings {
-    in-out property <string> username: "pishock";
     in-out property <string> api-key: "pishock";
     in-out property <int> duration: 5;
     in-out property <bool> is-dirty: false;
@@ -25,17 +24,6 @@ export component PishockSettingsOverlay inherits Overlay {
             alignment: start;
             vertical-stretch: 1;
             spacing: 8px;
-
-            FormGroup {
-                label: "Username";
-
-                LineEdit {
-                    text <=> PishockSettings.username;
-                    edited => {
-                        PishockSettings.is-dirty = true;
-                    }
-                }
-            }
 
             FormGroup {
                 label: "API Key";

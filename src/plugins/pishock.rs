@@ -50,19 +50,8 @@ struct OperateBody {
 }
 
 #[derive(Deserialize)]
-struct UserIdResponse {
-    #[serde(rename = "UserId")]
-    user_id: u64,
-}
-
-#[derive(Deserialize)]
-struct DeviceResponse {
-    shockers: Vec<ShockerInfo>,
-}
-
-#[derive(Deserialize)]
 struct ShockerInfo {
-    #[serde(rename = "shockerId")]
+    #[serde(rename = "ShockerId")]
     shocker_id: u64,
 }
 
@@ -73,48 +62,26 @@ struct ApiContext {
     duration: u8,
 }
 
-async fn fetch_user_id(
-    client: &reqwest::Client,
-    api_key: &str,
-    username: &str,
-) -> anyhow::Result<u64> {
+async fn fetch_shocker_ids(client: &reqwest::Client, api_key: &str) -> anyhow::Result<Vec<u64>> {
     let response = client
-        .get("https://auth.pishock.com/Auth/GetUserIfAPIKeyValid")
-        .query(&[("apikey", api_key), ("username", username)])
+        .get("https://api.pishock.com/Shockers")
+        .header("X-PiShock-Api-Key", api_key)
         .send()
-        .await?
-        .error_for_status()?
-        .json::<UserIdResponse>()
         .await?;
 
-    Ok(response.user_id)
-}
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(vec![]);
+    }
 
-async fn fetch_shocker_ids(
-    client: &reqwest::Client,
-    api_key: &str,
-    user_id: u64,
-) -> anyhow::Result<Vec<u64>> {
-    let user_id_str = user_id.to_string();
-    let devices = client
-        .get("https://ps.pishock.com/PiShock/GetUserDevices")
-        .query(&[
-            ("UserId", user_id_str.as_str()),
-            ("Token", api_key),
-            ("api", "true"),
-        ])
-        .send()
-        .await?
+    let shockers = response
         .error_for_status()?
-        .json::<Vec<DeviceResponse>>()
+        .json::<Vec<ShockerInfo>>()
         .await?;
 
-    let shocker_ids: Vec<u64> = devices
+    Ok(shockers
         .into_iter()
-        .flat_map(|device| device.shockers.into_iter().map(|s| s.shocker_id))
-        .collect();
-
-    Ok(shocker_ids)
+        .map(|shocker| shocker.shocker_id)
+        .collect())
 }
 
 async fn send_shock(
@@ -140,7 +107,10 @@ async fn send_shock(
     };
 
     let response = client
-        .post(format!("https://api.pishock.com/Shockers/{}", shocker_id))
+        .post(format!(
+            "https://api.pishock.com/Shockers/OperateById/{}",
+            shocker_id
+        ))
         .header("X-PiShock-Api-Key", &api_key)
         .json(&body)
         .send()
@@ -208,14 +178,13 @@ async fn send_shocks(
     }
 }
 
-async fn run_connection_test(username: String, api_key: String) -> anyhow::Result<()> {
-    if username.is_empty() || api_key.is_empty() {
-        return Err(anyhow!("Username and API key are required"));
+async fn run_connection_test(api_key: String) -> anyhow::Result<()> {
+    if api_key.is_empty() {
+        return Err(anyhow!("API key is required"));
     }
 
     let client = reqwest::Client::new();
-    let user_id = fetch_user_id(&client, &api_key, &username).await?;
-    let shocker_ids = fetch_shocker_ids(&client, &api_key, user_id).await?;
+    let shocker_ids = fetch_shocker_ids(&client, &api_key).await?;
 
     if shocker_ids.is_empty() {
         return Err(anyhow!("No shockers found"));
@@ -238,7 +207,10 @@ async fn run_connection_test(username: String, api_key: String) -> anyhow::Resul
         let body_json = serde_json::to_value(&body).unwrap();
         set.spawn(async move {
             let response = client
-                .post(format!("https://api.pishock.com/Shockers/{}", shocker_id))
+                .post(format!(
+                    "https://api.pishock.com/Shockers/OperateById/{}",
+                    shocker_id
+                ))
                 .header("X-PiShock-Api-Key", &api_key)
                 .json(&body_json)
                 .send()
@@ -460,19 +432,15 @@ impl IntoSubsystem<Infallible> for ActivityMonitor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CoreConfig {
-    pub username: String,
     pub api_key: String,
     pub duration: u8,
-    pub user_id: Option<u64>,
 }
 
 impl Default for CoreConfig {
     fn default() -> Self {
         Self {
-            username: "".to_string(),
             api_key: "".to_string(),
             duration: 4,
-            user_id: None,
         }
     }
 }
@@ -565,11 +533,11 @@ impl PiShock {
         }));
 
         let config = self.core_config.read().await.clone();
-        let shocker_ids = if config.username.is_empty() || config.api_key.is_empty() {
-            warn!("PiShock credentials not configured");
+        let shocker_ids = if config.api_key.is_empty() {
+            warn!("PiShock API key not configured");
             vec![]
         } else {
-            match self.resolve_shocker_ids(&client, &config).await {
+            match fetch_shocker_ids(&client, &config.api_key).await {
                 Ok(ids) => {
                     info!("Found {} shocker(s)", ids.len());
                     ids
@@ -607,28 +575,6 @@ impl PiShock {
         }
 
         Ok(())
-    }
-
-    async fn resolve_shocker_ids(
-        &self,
-        client: &reqwest::Client,
-        config: &CoreConfig,
-    ) -> anyhow::Result<Vec<u64>> {
-        let user_id = match config.user_id {
-            Some(id) => id,
-            None => {
-                let id = fetch_user_id(client, &config.api_key, &config.username).await?;
-                let _ = self
-                    .core_config
-                    .update(|c| {
-                        c.user_id = Some(id);
-                    })
-                    .await;
-                id
-            }
-        };
-
-        fetch_shocker_ids(client, &config.api_key, user_id).await
     }
 
     async fn handle_osc_messages(
@@ -836,20 +782,14 @@ impl PiShock {
     }
 
     fn store_settings(&self, settings: &PishockSettings) -> anyhow::Result<()> {
-        let username = settings.get_username().to_string().trim().to_string();
         let api_key = settings.get_api_key().to_string().trim().to_string();
         let duration = settings.get_duration().clamp(1, 15) as u8;
 
         self.core_config.blocking_update(|config| {
-            if config.username != username || config.api_key != api_key {
-                config.user_id = None;
-            }
-            config.username = username.clone();
             config.api_key = api_key.clone();
             config.duration = duration;
         })?;
 
-        settings.set_username(username.into());
         settings.set_api_key(api_key.into());
         settings.set_duration(duration as i32);
         settings.set_is_dirty(false);
@@ -998,7 +938,6 @@ impl Plugin for PiShock {
                 let handle = app_window.unwrap();
                 let settings = handle.global::<PishockSettings>();
 
-                let username = settings.get_username().to_string().trim().to_string();
                 let api_key = settings.get_api_key().to_string().trim().to_string();
 
                 settings.set_test_running(true);
@@ -1007,7 +946,7 @@ impl Plugin for PiShock {
                 let app_window = app_window.clone();
                 std::thread::spawn(move || {
                     let rt = tokio::runtime::Runtime::new().unwrap();
-                    let result = rt.block_on(run_connection_test(username, api_key));
+                    let result = rt.block_on(run_connection_test(api_key));
 
                     let _ = app_window.upgrade_in_event_loop(move |handle| {
                         let settings = handle.global::<PishockSettings>();
@@ -1035,7 +974,6 @@ impl Plugin for PiShock {
         let settings = app_window.global::<PishockSettings>();
         let config = self.core_config.blocking_read().clone();
 
-        settings.set_username(config.username.into());
         settings.set_api_key(config.api_key.into());
         settings.set_duration(config.duration as i32);
         settings.set_is_dirty(false);
